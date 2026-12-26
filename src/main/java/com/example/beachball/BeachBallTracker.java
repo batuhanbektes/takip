@@ -46,11 +46,6 @@ public class BeachBallTracker {
             reset(client);
             return;
         }
-        if (!client.hasSingleplayerServer()) {
-            reset(client);
-            status(player, "Yalnızca tek oyunculu dünyada çalışır");
-            return;
-        }
 
         ArmorStand target = findTarget(client, player);
         if (target == null) {
