@@ -13,7 +13,9 @@ import org.lwjgl.glfw.GLFW;
 public class BeachBallModClient implements ClientModInitializer {
     public static final String MOD_ID = "beachballtracker";
 
-    private final BeachBallTracker tracker = new BeachBallTracker();
+    private final Config config = Config.load();
+    private final BeachBallTracker tracker = new BeachBallTracker(config);
+    private KeyMapping menuKey;
     private KeyMapping toggleKey;
     private boolean enabled;
 
@@ -28,10 +30,21 @@ public class BeachBallModClient implements ClientModInitializer {
                 GLFW.GLFW_KEY_R,
                 category));
 
+        menuKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.beachballtracker.menu",
+                InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_K,
+                category));
+
         ClientTickEvents.END_CLIENT_TICK.register(this::onEndTick);
     }
 
     private void onEndTick(Minecraft client) {
+        while (menuKey.consumeClick()) {
+            tracker.reset(client);
+            client.gui.setScreen(new ConfigScreen(config));
+        }
+
         while (toggleKey.consumeClick()) {
             if (client.player == null) continue;
             enabled = !enabled;
