@@ -1,9 +1,12 @@
 package com.example.beachball;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import com.mojang.authlib.properties.Property;
 import net.minecraft.client.KeyMapping;
@@ -22,6 +25,8 @@ import net.minecraft.world.phys.Vec3;
 public class BeachBallTracker {
     private final Config config;
     private int statusTimer;
+    private final Map<Integer, Vec3> seen = new HashMap<>();   // standların önceki konumu
+    private final Map<Integer, Integer> moving = new HashMap<>(); // kalan "hareketli" tick
 
     public BeachBallTracker(Config config) {
         this.config = config;
@@ -39,6 +44,11 @@ public class BeachBallTracker {
         // Yalnızca tek oyunculu dünyada ve ekran kapalıyken çalışır.
         if (client.gui.screen() != null) {
             reset(client);
+            return;
+        }
+        if (!client.hasSingleplayerServer()) {
+            reset(client);
+            status(player, "Yalnızca tek oyunculu dünyada çalışır");
             return;
         }
 
@@ -138,13 +148,23 @@ public class BeachBallTracker {
     private String diagnose(Minecraft client, LocalPlayer player) {
         List<ArmorStand> stands = nearbyStands(client, player);
         if (stands.isEmpty()) return "Yakında ArmorStand yok";
+        if (stands.stream().anyMatch(this::matches)) return "Hedef duruyor, hareket bekleniyor";
         long heads = stands.stream().filter(stand -> !headOf(stand).isEmpty()).count();
         return stands.size() + " ArmorStand var, " + heads + " tanesi oyuncu kafalı; filtreye uyan yok";
     }
 
+    // Yalnızca son 10 tick içinde hareket etmiş standlar hedef sayılır.
     private ArmorStand findTarget(Minecraft client, LocalPlayer player) {
-        return nearbyStands(client, player).stream()
-                .filter(this::matches)
+        List<ArmorStand> active = new ArrayList<>();
+        for (ArmorStand stand : nearbyStands(client, player)) {
+            if (!matches(stand)) continue;
+            Vec3 previous = seen.put(stand.getId(), stand.position());
+            int left = moving.getOrDefault(stand.getId(), 0) - 1;
+            if (previous != null && previous.distanceToSqr(stand.position()) > 0.0004) left = 10;
+            moving.put(stand.getId(), Math.max(left, 0));
+            if (left > 0) active.add(stand);
+        }
+        return active.stream()
                 .min(Comparator.comparingDouble(stand -> stand.distanceToSqr(player)))
                 .orElse(null);
     }
