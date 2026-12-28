@@ -14,8 +14,8 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -319,8 +319,8 @@ public class BeachBallTracker {
         if (wantedId == null || wantedId.isBlank()) {
             return !stack.is(Items.AIR);
         }
-        Identifier key = stack.getItemHolder().unwrapKey().map(k -> k.identifier()).orElse(null);
-        return key != null && key.toString().equals(wantedId);
+        String key = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+        return key.equals(wantedId);
     }
 
     private void moveTowardDelta(Minecraft client, LocalPlayer player, double dx, double dz, double deadzone) {
