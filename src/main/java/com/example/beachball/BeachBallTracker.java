@@ -35,38 +35,36 @@ public class BeachBallTracker {
         ACTIVATING_ITEM
     }
 
+    private record Anchor(double x, double y, double z, float yaw) {
+        double distSqTo(LocalPlayer player) {
+            double dx = x - player.getX();
+            double dz = z - player.getZ();
+            return dx * dx + dz * dz;
+        }
+    }
+
     private final Config config;
-    private int statusTimer;
-    private final Map<Integer, Vec3> seen = new HashMap<>();
-    private final Map<Integer, Integer> moving = new HashMap<>();
+    private final Map<Integer, Vec3> previousPositions = new HashMap<>();
+    private final Map<Integer, Integer> activeTicks = new HashMap<>();
+    private final boolean[] heldKeys = new boolean[4];
 
-    private int lastTargetId = -1;
-    private Vec3 lastTargetPos;
-    private double lastTargetVy;
-
-    // Sektirme sayacı ve faz durumu
     private Phase phase = Phase.TRACKING;
+    private Anchor anchor;
+
+    private int trackedEntityId = -1;
+    private Vec3 trackedEntityPos;
+    private double trackedVerticalDelta;
+
     private int bounceCount = 0;
-    private int waitTicksRemaining = 0;
-    private int postActivateTicks = 0;
-    private int useCooldown = 0;
-    private boolean itemUsedThisCycle = false;
+    private int phaseTimer = 0;
+    private int actionCooldown = 0;
+    private int statusTick = 0;
+    private boolean activatedThisCycle = false;
 
-    // Başlangıç orta noktası (ilk açılışta tek sefer kaydedilir)
-    private boolean hasAnchor = false;
-    private double anchorX;
-    private double anchorY;
-    private double anchorZ;
-    private float anchorYaw;
-
-    // İnsan simülasyonu: ara sıra etrafa göz atma
-    private int glanceTicksRemaining = 0;
-    private float glanceYawOffset = 0.0f;
-    private float glancePitchOffset = 0.0f;
-    private int glanceCooldown = 40;
-
-    // Yalnızca modun bastığı tuşları bırakabilmek için: ileri, geri, sol, sağ
-    private final boolean[] held = new boolean[4];
+    private int glanceTicks = 0;
+    private int glanceCooldown = 50;
+    private float glanceYaw = 0.0f;
+    private float glancePitch = 0.0f;
 
     public BeachBallTracker(Config config) {
         this.config = config;
@@ -80,334 +78,327 @@ public class BeachBallTracker {
         return bounceCount;
     }
 
+    public void resetAnchor() {
+        this.anchor = null;
+    }
+
+    public void reset(Minecraft client) {
+        clearCycleState();
+        releaseMovementKeys(client);
+    }
+
     public void tick(Minecraft client) {
-        if (client == null) {
-            return;
-        }
-        LocalPlayer player = client.player;
-        if (player == null || client.level == null) {
+        if (client == null || client.player == null || client.level == null) {
             reset(client);
             return;
         }
 
-        if (useCooldown > 0) {
-            useCooldown--;
+        LocalPlayer player = client.player;
+        if (actionCooldown > 0) {
+            actionCooldown--;
         }
 
-        // Ekran açıksa hareket ve takip tuşlarını bırak
-        if (client.gui != null && client.gui.screen() != null) {
-            releaseKeys(client);
+        if (isScreenOpen(client)) {
+            releaseMovementKeys(client);
             return;
         }
 
-        // İlk açılışta orta noktayı tek sefer kaydet
-        ensureAnchor(player);
+        if (anchor == null) {
+            anchor = new Anchor(player.getX(), player.getY(), player.getZ(), player.getYRot());
+        }
 
-        // Sektirme tespiti (TRACKING sırasında sayım yapılır)
-        ArmorStand target = findTarget(client, player);
-        if (target != null) {
-            updateBounceCounter(target);
-            if (phase == Phase.TRACKING && bounceCount >= targetBounces()) {
-                phase = Phase.WAITING_AT_41;
-                waitTicksRemaining = randomRange(waitMinTicks(), waitMaxTicks());
-                lastTargetId = -1;
-                lastTargetPos = null;
-                releaseKeys(client);
-                status(player, "41. sektirme! Takip bırakıldı, bekleniyor...");
+        ArmorStand stand = locateTarget(client, player);
+        if (phase == Phase.TRACKING && stand != null) {
+            recordBounce(stand);
+            if (bounceCount >= 41) {
+                enterWaitPhase(client, player);
                 return;
             }
         }
 
         switch (phase) {
-            case TRACKING -> tickTracking(client, player, target);
-            case WAITING_AT_41 -> tickWaiting(client, player);
-            case RETURNING_TO_CENTER -> tickReturningToCenter(client, player);
-            case ACTIVATING_ITEM -> tickActivatingItem(client, player);
+            case TRACKING -> runTracking(client, player, stand);
+            case WAITING_AT_41 -> runWaiting(client, player);
+            case RETURNING_TO_CENTER -> runReturnToAnchor(client, player);
+            case ACTIVATING_ITEM -> runItemActivation(client, player);
         }
     }
 
-    private void tickTracking(Minecraft client, LocalPlayer player, ArmorStand target) {
-        if (target == null) {
-            releaseKeys(client);
-            status(player, diagnose(client, player));
+    private void enterWaitPhase(Minecraft client, LocalPlayer player) {
+        phase = Phase.WAITING_AT_41;
+        phaseTimer = ThreadLocalRandom.current().nextInt(12, 25);
+        trackedEntityId = -1;
+        trackedEntityPos = null;
+        resetGlance();
+        releaseMovementKeys(client);
+        sendStatus(player, "41. sektirme: takip bırakıldı, bekleniyor...");
+    }
+
+    private void runTracking(Minecraft client, LocalPlayer player, ArmorStand stand) {
+        if (stand == null) {
+            releaseMovementKeys(client);
+            sendStatus(player, buildDiagnosis(client, player));
             return;
         }
 
-        Vec3 pos = target.position();
-        Vec3 velocity = Vec3.ZERO;
-        if (target.getId() == lastTargetId && lastTargetPos != null) {
-            velocity = pos.subtract(lastTargetPos);
-            double limit = config != null ? config.teleportLimit : 4.0;
-            if (velocity.lengthSqr() > limit * limit) {
-                velocity = Vec3.ZERO;
-            }
-        }
-        lastTargetId = target.getId();
-        lastTargetPos = pos;
+        Vec3 currentPos = stand.position();
+        Vec3 velocity = computeVelocity(stand, currentPos);
+        trackedEntityId = stand.getId();
+        trackedEntityPos = currentPos;
 
-        // İnsan simülasyonu: zemine bakış + ara sıra etrafa göz atma
-        applyHumanizedLook(player, pos);
+        steerCameraHumanized(player, currentPos);
 
-        // Düşüyorsa oyuncunun hizasına inmesine kalan süreyi tahmin et
-        double defaultPred = config != null ? config.defaultPrediction : 4.0;
-        double maxPred = config != null ? config.maxPrediction : 12.0;
-        double brakeTicks = config != null ? config.brakeTicks : 2.0;
-        double deadzone = config != null ? config.deadzone : 0.25;
+        double predictTicks = velocity.y < -0.01
+                ? Mth.clamp((currentPos.y - player.getY()) / -velocity.y, 0.0, safeMaxPrediction())
+                : safeDefaultPrediction();
 
-        double ticks = defaultPred;
-        if (velocity.y < -0.01) {
-            ticks = Mth.clamp((pos.y - player.getY()) / -velocity.y, 0.0, maxPred);
-        }
-        double predictedX = pos.x + velocity.x * ticks;
-        double predictedZ = pos.z + velocity.z * ticks;
+        double targetX = currentPos.x + velocity.x * predictTicks;
+        double targetZ = currentPos.z + velocity.z * predictTicks;
 
         Vec3 motion = player.getDeltaMovement();
-        double dx = predictedX - (player.getX() + motion.x * brakeTicks);
-        double dz = predictedZ - (player.getZ() + motion.z * brakeTicks);
+        double dx = targetX - (player.getX() + motion.x * safeBrakeTicks());
+        double dz = targetZ - (player.getZ() + motion.z * safeBrakeTicks());
 
-        moveTowardDelta(client, player, dx, dz, deadzone);
-
-        String movingText = (held[0] ? "ileri " : "") + (held[1] ? "geri " : "")
-                + (held[2] ? "sol " : "") + (held[3] ? "sağ" : "");
-        status(player, String.format("Sekme %d/%d | %.1f blok | %s",
-                bounceCount, targetBounces(), Math.sqrt(target.distanceToSqr(player)),
-                movingText.isEmpty() ? "hizalı" : movingText));
+        applyMovementKeys(client, player, dx, dz, safeDeadzone());
+        sendStatus(player, formatTrackingStatus(stand));
     }
 
-    private void tickWaiting(Minecraft client, LocalPlayer player) {
-        releaseKeys(client);
-        clearGlance();
-        waitTicksRemaining--;
-        status(player, "Bekleniyor... (" + Math.max(0, waitTicksRemaining) + " tick)");
-        if (waitTicksRemaining <= 0) {
+    private void runWaiting(Minecraft client, LocalPlayer player) {
+        releaseMovementKeys(client);
+        resetGlance();
+        phaseTimer--;
+        sendStatus(player, "Bekleniyor: " + Math.max(0, phaseTimer) + " tick");
+        if (phaseTimer <= 0) {
             phase = Phase.RETURNING_TO_CENTER;
-            itemUsedThisCycle = false;
+            activatedThisCycle = false;
         }
     }
 
-    private void tickReturningToCenter(Minecraft client, LocalPlayer player) {
-        if (!hasAnchor) {
-            ensureAnchor(player);
-        }
+    private void runReturnToAnchor(Minecraft client, LocalPlayer player) {
+        double distSq = anchor.distSqTo(player);
+        double tolerance = 0.45;
 
-        double dx = anchorX - player.getX();
-        double dz = anchorZ - player.getZ();
-        double distSq = dx * dx + dz * dz;
-        double tol = anchorTolerance();
-
-        if (distSq <= tol * tol) {
-            releaseKeys(client);
-            smoothLookToward(player, anchorYaw, clampGroundPitch(48.0f), 8.0f);
+        if (distSq <= tolerance * tolerance) {
+            releaseMovementKeys(client);
+            rotateGradually(player, anchor.yaw(), 50.0f, 8.0f);
             phase = Phase.ACTIVATING_ITEM;
-            postActivateTicks = 3;
-            itemUsedThisCycle = false;
+            phaseTimer = 3;
+            activatedThisCycle = false;
             return;
         }
 
-        // Merkeze dönerken hafifçe hedef yöne bak
-        float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-        smoothLookToward(player, desiredYaw, clampGroundPitch(42.0f), 7.0f);
-        moveTowardDelta(client, player, dx, dz, tol * 0.6);
-        status(player, String.format("Merkeze dönülüyor (%.1f blok)", Math.sqrt(distSq)));
+        double dx = anchor.x() - player.getX();
+        double dz = anchor.z() - player.getZ();
+        float yawToCenter = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        rotateGradually(player, yawToCenter, 44.0f, 7.0f);
+        applyMovementKeys(client, player, dx, dz, tolerance * 0.6);
+        sendStatus(player, String.format("Merkeze dönüş: %.1f blok", Math.sqrt(distSq)));
     }
 
-    private void tickActivatingItem(Minecraft client, LocalPlayer player) {
-        releaseKeys(client);
+    private void runItemActivation(Minecraft client, LocalPlayer player) {
+        releaseMovementKeys(client);
 
-        if (!itemUsedThisCycle && useCooldown == 0) {
-            if (selectActivationItem(player)) {
-                if (client.gameMode != null) {
-                    client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-                    player.swing(InteractionHand.MAIN_HAND);
-                }
-                itemUsedThisCycle = true;
-                useCooldown = 10;
-                status(player, "Yeni eşya sağ tıkla aktifleştirildi.");
+        if (!activatedThisCycle && actionCooldown == 0) {
+            if (equipHotbarItem(player) && triggerRightClick(client, player)) {
+                activatedThisCycle = true;
+                actionCooldown = 10;
+                sendStatus(player, "Yeni eşya sağ tıkla aktif edildi.");
             } else {
-                status(player, "Envanterde hedef eşya bulunamadı!");
-                resetCycleToTracking();
+                sendStatus(player, "Aktif edilecek eşya bulunamadı.");
+                clearCycleState();
                 return;
             }
         }
 
-        if (itemUsedThisCycle) {
-            postActivateTicks--;
-            if (postActivateTicks <= 0) {
-                resetCycleToTracking();
-            }
+        if (activatedThisCycle && --phaseTimer <= 0) {
+            clearCycleState();
         }
     }
 
-    private void ensureAnchor(LocalPlayer player) {
-        if (!hasAnchor) {
-            this.anchorX = player.getX();
-            this.anchorY = player.getY();
-            this.anchorZ = player.getZ();
-            this.anchorYaw = player.getYRot();
-            this.hasAnchor = true;
+    private Vec3 computeVelocity(ArmorStand stand, Vec3 currentPos) {
+        if (stand.getId() != trackedEntityId || trackedEntityPos == null) {
+            return Vec3.ZERO;
         }
+        Vec3 delta = currentPos.subtract(trackedEntityPos);
+        double limit = safeTeleportLimit();
+        return delta.lengthSqr() > limit * limit ? Vec3.ZERO : delta;
     }
 
-    private void updateBounceCounter(ArmorStand target) {
-        if (target.getId() != lastTargetId || lastTargetPos == null) {
-            lastTargetVy = 0.0;
+    private void recordBounce(ArmorStand stand) {
+        if (stand.getId() != trackedEntityId || trackedEntityPos == null) {
+            trackedVerticalDelta = 0.0;
             return;
         }
-        double vy = target.getY() - lastTargetPos.y;
-        // Düşüşten yukarı sıçramaya geçişi sektirme say
-        if (lastTargetVy < -0.03 && vy > 0.03) {
+        double vy = stand.getY() - trackedEntityPos.y;
+        if (trackedVerticalDelta < -0.03 && vy > 0.03) {
             bounceCount++;
         }
-        lastTargetVy = vy;
+        trackedVerticalDelta = vy;
     }
 
-    private void applyHumanizedLook(LocalPlayer player, Vec3 targetPos) {
+    private void steerCameraHumanized(LocalPlayer player, Vec3 targetPos) {
         double dx = targetPos.x - player.getX();
         double dz = targetPos.z - player.getZ();
-        float baseYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        float yawToTarget = (float) Math.toDegrees(Math.atan2(-dx, dz));
 
-        // Zemine bakış bandı (armor stand takip ederken aşağı bakar)
         double dy = (targetPos.y + 0.5) - player.getEyeY();
-        double horiz = Math.max(0.25, Math.sqrt(dx * dx + dz * dz));
-        float rawPitch = (float) -Math.toDegrees(Math.atan2(dy, horiz));
-        float groundPitch = clampGroundPitch(Math.max(rawPitch, 42.0f));
+        double dist = Math.max(0.25, Math.sqrt(dx * dx + dz * dz));
+        float pitchToGround = Mth.clamp((float) -Math.toDegrees(Math.atan2(dy, dist)), 42.0f, 72.0f);
 
-        // Ara sıra etrafa göz atma simülasyonu
-        if (glanceTicksRemaining > 0) {
-            glanceTicksRemaining--;
-        } else {
-            clearGlance();
-            if (glanceCooldown > 0) {
-                glanceCooldown--;
-            } else if (ThreadLocalRandom.current().nextDouble() < glanceChance()) {
-                glanceTicksRemaining = randomRange(4, 11);
-                glanceYawOffset = (float) ThreadLocalRandom.current().nextDouble(-26.0, 26.0);
-                glancePitchOffset = (float) ThreadLocalRandom.current().nextDouble(-10.0, 8.0);
-                glanceCooldown = randomRange(45, 110);
-            }
+        updateGlance();
+
+        float desiredYaw = Mth.wrapDegrees(yawToTarget + glanceYaw);
+        float desiredPitch = Mth.clamp(pitchToGround + glancePitch, 35.0f, 75.0f);
+        rotateGradually(player, desiredYaw, desiredPitch, 9.0f);
+    }
+
+    private void updateGlance() {
+        if (glanceTicks > 0) {
+            glanceTicks--;
+            return;
         }
-
-        float targetYaw = Mth.wrapDegrees(baseYaw + glanceYawOffset);
-        float targetPitch = clampGroundPitch(groundPitch + glancePitchOffset);
-        smoothLookToward(player, targetYaw, targetPitch, maxTurnSpeed());
+        resetGlance();
+        if (glanceCooldown > 0) {
+            glanceCooldown--;
+            return;
+        }
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        if (rng.nextDouble() < 0.06) {
+            glanceTicks = rng.nextInt(4, 12);
+            glanceYaw = (float) rng.nextDouble(-25.0, 25.0);
+            glancePitch = (float) rng.nextDouble(-10.0, 8.0);
+            glanceCooldown = rng.nextInt(45, 115);
+        }
     }
 
-    private void smoothLookToward(LocalPlayer player, float targetYaw, float targetPitch, float maxStep) {
-        float currentYaw = player.getYRot();
-        float currentPitch = player.getXRot();
-
-        float yawDiff = Mth.wrapDegrees(targetYaw - currentYaw);
-        float stepYaw = Mth.clamp(yawDiff, -maxStep, maxStep);
-        float nextYaw = Mth.wrapDegrees(currentYaw + stepYaw);
-
-        float pitchDiff = targetPitch - currentPitch;
-        float stepPitch = Mth.clamp(pitchDiff, -maxStep * 0.7f, maxStep * 0.7f);
-        float nextPitch = clampGroundPitch(currentPitch + stepPitch);
-
-        player.setYRot(nextYaw);
-        player.setXRot(nextPitch);
+    private void resetGlance() {
+        glanceTicks = 0;
+        glanceYaw = 0.0f;
+        glancePitch = 0.0f;
     }
 
-    private float clampGroundPitch(float pitch) {
-        return Mth.clamp(pitch, 35.0f, 75.0f);
+    private void rotateGradually(LocalPlayer player, float targetYaw, float targetPitch, float maxStep) {
+        float yawDelta = Mth.clamp(Mth.wrapDegrees(targetYaw - player.getYRot()), -maxStep, maxStep);
+        float pitchDelta = Mth.clamp(targetPitch - player.getXRot(), -maxStep * 0.7f, maxStep * 0.7f);
+
+        player.setYRot(Mth.wrapDegrees(player.getYRot() + yawDelta));
+        player.setXRot(Mth.clamp(player.getXRot() + pitchDelta, 35.0f, 75.0f));
     }
 
-    private void clearGlance() {
-        glanceYawOffset = 0.0f;
-        glancePitchOffset = 0.0f;
-    }
-
-    private boolean selectActivationItem(LocalPlayer player) {
-        Inventory inv = player.getInventory();
-        String wantedId = activationItemId();
-
-        // Önce hotbar'da ara (0..8)
+    private boolean equipHotbarItem(LocalPlayer player) {
+        Inventory inventory = player.getInventory();
         for (int slot = 0; slot < 9; slot++) {
-            ItemStack stack = inv.getItem(slot);
-            if (!stack.isEmpty() && matchesItemId(stack, wantedId)) {
-                inv.setSelectedSlot(slot);
+            ItemStack stack = inventory.getItem(slot);
+            if (!stack.isEmpty() && !stack.is(Items.AIR) && matchesConfiguredItem(stack)) {
+                inventory.setSelectedSlot(slot);
                 return true;
             }
         }
         return false;
     }
 
-    private boolean matchesItemId(ItemStack stack, String wantedId) {
-        if (wantedId == null || wantedId.isBlank()) {
-            return !stack.is(Items.AIR);
+    private boolean matchesConfiguredItem(ItemStack stack) {
+        if (config == null) {
+            return true;
         }
-        String key = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
-        return key.equals(wantedId);
+        try {
+            Object raw = Config.class.getField("activationItemId").get(config);
+            if (raw instanceof String id && !id.isBlank()) {
+                return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().equals(id);
+            }
+        } catch (ReflectiveOperationException ignored) {
+            // Config alanında activationItemId yoksa herhangi bir geçerli hotbar eşyasını kabul et.
+        }
+        return true;
     }
 
-    private void moveTowardDelta(Minecraft client, LocalPlayer player, double dx, double dz, double deadzone) {
-        double yaw = Math.toRadians(player.getYRot());
-        double sin = Math.sin(yaw);
-        double cos = Math.cos(yaw);
+    private boolean triggerRightClick(Minecraft client, LocalPlayer player) {
+        if (client.gameMode == null) {
+            return false;
+        }
+        client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+        player.swing(InteractionHand.MAIN_HAND);
+        return true;
+    }
+
+    private void applyMovementKeys(Minecraft client, LocalPlayer player, double dx, double dz, double deadzone) {
+        double yawRad = Math.toRadians(player.getYRot());
+        double sin = Math.sin(yawRad);
+        double cos = Math.cos(yawRad);
+
         double forward = dx * -sin + dz * cos;
         double right = dx * -cos + dz * -sin;
 
         KeyMapping[] keys = movementKeys(client);
-        setKey(keys, 0, forward > deadzone);
-        setKey(keys, 1, forward < -deadzone);
-        setKey(keys, 2, right < -deadzone);
-        setKey(keys, 3, right > deadzone);
+        setKeyState(keys, 0, forward > deadzone);
+        setKeyState(keys, 1, forward < -deadzone);
+        setKeyState(keys, 2, right < -deadzone);
+        setKeyState(keys, 3, right > deadzone);
     }
 
-    private void resetCycleToTracking() {
-        phase = Phase.TRACKING;
-        bounceCount = 0;
-        waitTicksRemaining = 0;
-        postActivateTicks = 0;
-        itemUsedThisCycle = false;
-        lastTargetId = -1;
-        lastTargetPos = null;
-        lastTargetVy = 0.0;
-        clearGlance();
-    }
-
-    public void reset(Minecraft client) {
-        resetCycleToTracking();
-        if (client != null) {
-            releaseKeys(client);
-        }
-    }
-
-    public void resetAnchor() {
-        hasAnchor = false;
-    }
-
-    private void releaseKeys(Minecraft client) {
+    private void releaseMovementKeys(Minecraft client) {
         if (client == null || client.options == null) {
             return;
         }
         KeyMapping[] keys = movementKeys(client);
         for (int i = 0; i < keys.length; i++) {
-            setKey(keys, i, false);
+            setKeyState(keys, i, false);
         }
     }
 
     private static KeyMapping[] movementKeys(Minecraft client) {
         return new KeyMapping[] {
-                client.options.keyUp, client.options.keyDown,
-                client.options.keyLeft, client.options.keyRight
+                client.options.keyUp,
+                client.options.keyDown,
+                client.options.keyLeft,
+                client.options.keyRight
         };
     }
 
-    private void setKey(KeyMapping[] keys, int index, boolean down) {
+    private void setKeyState(KeyMapping[] keys, int index, boolean down) {
         if (down) {
             keys[index].setDown(true);
-            held[index] = true;
-        } else if (held[index]) {
+            heldKeys[index] = true;
+        } else if (heldKeys[index]) {
             keys[index].setDown(false);
-            held[index] = false;
+            heldKeys[index] = false;
         }
     }
 
-    private void status(LocalPlayer player, String message) {
-        boolean show = config == null || config.showStatus;
-        if (show && statusTimer++ % 10 == 0) {
-            player.sendOverlayMessage(Component.literal(message));
+    private boolean isScreenOpen(Minecraft client) {
+        try {
+            return client.gui != null && client.gui.screen() != null;
+        } catch (Throwable ignored) {
+            return client.screen != null;
+        }
+    }
+
+    private void clearCycleState() {
+        phase = Phase.TRACKING;
+        bounceCount = 0;
+        phaseTimer = 0;
+        activatedThisCycle = false;
+        trackedEntityId = -1;
+        trackedEntityPos = null;
+        trackedVerticalDelta = 0.0;
+        resetGlance();
+    }
+
+    private String formatTrackingStatus(ArmorStand stand) {
+        String dirs = (heldKeys[0] ? "ileri " : "")
+                + (heldKeys[1] ? "geri " : "")
+                + (heldKeys[2] ? "sol " : "")
+                + (heldKeys[3] ? "sağ" : "");
+        return String.format("Sekme %d/41 | %.1f blok | %s",
+                bounceCount,
+                Math.sqrt(stand.distanceToSqr(stand)),
+                dirs.isBlank() ? "hizalı" : dirs.trim());
+    }
+
+    private void sendStatus(LocalPlayer player, String text) {
+        boolean enabled = config == null || config.showStatus;
+        if (enabled && statusTick++ % 10 == 0) {
+            player.sendOverlayMessage(Component.literal(text));
         }
     }
 
@@ -424,76 +415,76 @@ public class BeachBallTracker {
                 });
     }
 
-    private String diagnose(Minecraft client, LocalPlayer player) {
+    private String buildDiagnosis(Minecraft client, LocalPlayer player) {
         List<ArmorStand> stands = nearbyStands(client, player);
         if (stands.isEmpty()) return "Yakında ArmorStand yok";
-        if (stands.stream().anyMatch(this::matches)) return "Hedef duruyor, hareket bekleniyor";
-        long heads = stands.stream().filter(stand -> !headOf(stand).isEmpty()).count();
+        if (stands.stream().anyMatch(this::matchesFilter)) return "Hedef duruyor, hareket bekleniyor";
+        long heads = stands.stream().filter(stand -> !headItem(stand).isEmpty()).count();
         return stands.size() + " ArmorStand var, " + heads + " tanesi oyuncu kafalı; filtreye uyan yok";
     }
 
-    private ArmorStand findTarget(Minecraft client, LocalPlayer player) {
-        List<ArmorStand> active = new ArrayList<>();
+    private ArmorStand locateTarget(Minecraft client, LocalPlayer player) {
+        List<ArmorStand> candidates = new ArrayList<>();
         for (ArmorStand stand : nearbyStands(client, player)) {
-            if (!matches(stand)) continue;
-            Vec3 previous = seen.put(stand.getId(), stand.position());
-            int left = moving.getOrDefault(stand.getId(), 0) - 1;
-            if (previous != null && previous.distanceToSqr(stand.position()) > 0.0004) left = 10;
-            moving.put(stand.getId(), Math.max(left, 0));
-            if (left > 0) active.add(stand);
+            if (!matchesFilter(stand)) continue;
+            Vec3 prev = previousPositions.put(stand.getId(), stand.position());
+            int remaining = activeTicks.getOrDefault(stand.getId(), 0) - 1;
+            if (prev != null && prev.distanceToSqr(stand.position()) > 0.0004) {
+                remaining = 10;
+            }
+            activeTicks.put(stand.getId(), Math.max(remaining, 0));
+            if (remaining > 0) {
+                candidates.add(stand);
+            }
         }
-        return active.stream()
+        return candidates.stream()
                 .min(Comparator.comparingDouble(stand -> stand.distanceToSqr(player)))
                 .orElse(null);
     }
 
-    private static ItemStack headOf(ArmorStand stand) {
+    private static ItemStack headItem(ArmorStand stand) {
         ItemStack head = stand.getItemBySlot(EquipmentSlot.HEAD);
-        if (!head.is(Items.PLAYER_HEAD)) head = stand.getMainHandItem();
+        if (!head.is(Items.PLAYER_HEAD)) {
+            head = stand.getMainHandItem();
+        }
         return head.is(Items.PLAYER_HEAD) ? head : ItemStack.EMPTY;
     }
 
-    private boolean matches(ArmorStand stand) {
-        ItemStack head = headOf(stand);
-        boolean requireHead = config == null || config.requireHead;
-        if (requireHead && head.isEmpty()) return false;
+    private boolean matchesFilter(ArmorStand stand) {
+        ItemStack head = headItem(stand);
+        if (config == null) return !head.isEmpty();
+        if (config.requireHead && head.isEmpty()) return false;
 
-        String name = config != null ? config.nameFilter : "";
-        if (name != null && !name.isEmpty()) {
-            boolean standName = stand.getCustomName() != null
-                    && stand.getCustomName().getString().contains(name);
-            if (!standName && !head.getHoverName().getString().contains(name)) return false;
+        if (config.nameFilter != null && !config.nameFilter.isEmpty()) {
+            boolean customMatches = stand.getCustomName() != null
+                    && stand.getCustomName().getString().contains(config.nameFilter);
+            if (!customMatches && !head.getHoverName().getString().contains(config.nameFilter)) {
+                return false;
+            }
         }
-
-        String tex = config != null ? config.textureFilter : "";
-        return tex == null || tex.isEmpty() || hasTexture(head, tex);
+        return config.textureFilter == null || config.textureFilter.isEmpty() || matchesTexture(head);
     }
 
-    private boolean hasTexture(ItemStack head, String textureFilter) {
+    private boolean matchesTexture(ItemStack head) {
         ResolvableProfile profile = head.get(DataComponents.PROFILE);
         if (profile == null) return false;
 
-        for (Property property : profile.partialProfile().properties().get("textures")) {
+        for (Property prop : profile.partialProfile().properties().get("textures")) {
             try {
-                String json = new String(Base64.getDecoder().decode(property.value()), StandardCharsets.UTF_8);
-                if (json.contains(textureFilter)) return true;
+                String decoded = new String(Base64.getDecoder().decode(prop.value()), StandardCharsets.UTF_8);
+                if (decoded.contains(config.textureFilter)) {
+                    return true;
+                }
             } catch (IllegalArgumentException ignored) {
-                // Bozuk Base64: eşleşme sayma.
+                // Bozuk Base64 verisi atlanır.
             }
         }
         return false;
     }
 
-    private int targetBounces() { return 41; }
-    private int waitMinTicks() { return 12; }
-    private int waitMaxTicks() { return 24; }
-    private double anchorTolerance() { return 0.45; }
-    private float maxTurnSpeed() { return 9.0f; }
-    private double glanceChance() { return 0.06; }
-    private String activationItemId() { return ""; }
-
-    private static int randomRange(int min, int max) {
-        if (max <= min) return min;
-        return ThreadLocalRandom.current().nextInt(min, max + 1);
-    }
+    private double safeTeleportLimit() { return config != null ? config.teleportLimit : 4.0; }
+    private double safeDefaultPrediction() { return config != null ? config.defaultPrediction : 4.0; }
+    private double safeMaxPrediction() { return config != null ? config.maxPrediction : 12.0; }
+    private double safeBrakeTicks() { return config != null ? config.brakeTicks : 2.0; }
+    private double safeDeadzone() { return config != null ? config.deadzone : 0.25; }
 }
