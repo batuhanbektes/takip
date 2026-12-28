@@ -1,17 +1,18 @@
 {
   "schemaVersion": 1,
-  "id": "beachballtracker",
+  "id": "beachball-tracker",
   "version": "${version}",
-  "name": "BeachBall Tracker",
-  "description": "Tek oyunculu testte ArmorStand hedefinin altına hizalar.",
+  "name": "Beachball Tracker",
+  "description": "Armor stand takibi, merkez noktaya donus ve esya aktivasyonu.",
   "environment": "client",
   "entrypoints": {
-    "client": ["com.example.beachball.BeachBallModClient"]
+    "client": [
+      "com.example.beachball.BeachballTrackerClient"
+    ]
   },
   "depends": {
     "fabricloader": ">=0.20.1",
-    "minecraft": "~26.2",
-    "java": ">=25",
+    "minecraft": "26.2",
     "fabric-api": "*"
   }
 }
