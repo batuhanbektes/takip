@@ -72,7 +72,18 @@ public class BeachBallTracker {
         this.config = config;
     }
 
+    public Phase getPhase() {
+        return phase;
+    }
+
+    public int getBounceCount() {
+        return bounceCount;
+    }
+
     public void tick(Minecraft client) {
+        if (client == null) {
+            return;
+        }
         LocalPlayer player = client.player;
         if (player == null || client.level == null) {
             reset(client);
@@ -84,7 +95,7 @@ public class BeachBallTracker {
         }
 
         // Ekran açıksa hareket ve takip tuşlarını bırak
-        if (client.gui.screen() != null) {
+        if (client.gui != null && client.gui.screen() != null) {
             releaseKeys(client);
             return;
         }
@@ -126,7 +137,8 @@ public class BeachBallTracker {
         Vec3 velocity = Vec3.ZERO;
         if (target.getId() == lastTargetId && lastTargetPos != null) {
             velocity = pos.subtract(lastTargetPos);
-            if (velocity.lengthSqr() > config.teleportLimit * config.teleportLimit) {
+            double limit = config != null ? config.teleportLimit : 4.0;
+            if (velocity.lengthSqr() > limit * limit) {
                 velocity = Vec3.ZERO;
             }
         }
@@ -137,18 +149,23 @@ public class BeachBallTracker {
         applyHumanizedLook(player, pos);
 
         // Düşüyorsa oyuncunun hizasına inmesine kalan süreyi tahmin et
-        double ticks = config.defaultPrediction;
+        double defaultPred = config != null ? config.defaultPrediction : 4.0;
+        double maxPred = config != null ? config.maxPrediction : 12.0;
+        double brakeTicks = config != null ? config.brakeTicks : 2.0;
+        double deadzone = config != null ? config.deadzone : 0.25;
+
+        double ticks = defaultPred;
         if (velocity.y < -0.01) {
-            ticks = Mth.clamp((pos.y - player.getY()) / -velocity.y, 0.0, config.maxPrediction);
+            ticks = Mth.clamp((pos.y - player.getY()) / -velocity.y, 0.0, maxPred);
         }
         double predictedX = pos.x + velocity.x * ticks;
         double predictedZ = pos.z + velocity.z * ticks;
 
         Vec3 motion = player.getDeltaMovement();
-        double dx = predictedX - (player.getX() + motion.x * config.brakeTicks);
-        double dz = predictedZ - (player.getZ() + motion.z * config.brakeTicks);
+        double dx = predictedX - (player.getX() + motion.x * brakeTicks);
+        double dz = predictedZ - (player.getZ() + motion.z * brakeTicks);
 
-        moveTowardDelta(client, player, dx, dz, config.deadzone);
+        moveTowardDelta(client, player, dx, dz, deadzone);
 
         String movingText = (held[0] ? "ileri " : "") + (held[1] ? "geri " : "")
                 + (held[2] ? "sol " : "") + (held[3] ? "sağ" : "");
@@ -188,7 +205,7 @@ public class BeachBallTracker {
         }
 
         // Merkeze dönerken hafifçe hedef yöne bak
-        float desiredYaw = (float) (Math.toDegrees(Math.atan2(-dx, dz)));
+        float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
         smoothLookToward(player, desiredYaw, clampGroundPitch(42.0f), 7.0f);
         moveTowardDelta(client, player, dx, dz, tol * 0.6);
         status(player, String.format("Merkeze dönülüyor (%.1f blok)", Math.sqrt(distSq)));
@@ -351,7 +368,9 @@ public class BeachBallTracker {
 
     public void reset(Minecraft client) {
         resetCycleToTracking();
-        releaseKeys(client);
+        if (client != null) {
+            releaseKeys(client);
+        }
     }
 
     public void resetAnchor() {
@@ -359,6 +378,9 @@ public class BeachBallTracker {
     }
 
     private void releaseKeys(Minecraft client) {
+        if (client == null || client.options == null) {
+            return;
+        }
         KeyMapping[] keys = movementKeys(client);
         for (int i = 0; i < keys.length; i++) {
             setKey(keys, i, false);
@@ -383,16 +405,18 @@ public class BeachBallTracker {
     }
 
     private void status(LocalPlayer player, String message) {
-        if (config.showStatus && statusTimer++ % 10 == 0) {
+        boolean show = config == null || config.showStatus;
+        if (show && statusTimer++ % 10 == 0) {
             player.sendOverlayMessage(Component.literal(message));
         }
     }
 
     private List<ArmorStand> nearbyStands(Minecraft client, LocalPlayer player) {
-        double r = config.searchRadius;
+        double r = config != null ? config.searchRadius : 8.0;
+        double h = config != null ? config.searchHeight : 6.0;
         return client.level.getEntitiesOfClass(
                 ArmorStand.class,
-                player.getBoundingBox().inflate(r, config.searchHeight, r),
+                player.getBoundingBox().inflate(r, h, r),
                 stand -> {
                     double dx = stand.getX() - player.getX();
                     double dz = stand.getZ() - player.getZ();
@@ -431,26 +455,28 @@ public class BeachBallTracker {
 
     private boolean matches(ArmorStand stand) {
         ItemStack head = headOf(stand);
-        if (config.requireHead && head.isEmpty()) return false;
+        boolean requireHead = config == null || config.requireHead;
+        if (requireHead && head.isEmpty()) return false;
 
-        String name = config.nameFilter;
-        if (!name.isEmpty()) {
+        String name = config != null ? config.nameFilter : "";
+        if (name != null && !name.isEmpty()) {
             boolean standName = stand.getCustomName() != null
                     && stand.getCustomName().getString().contains(name);
             if (!standName && !head.getHoverName().getString().contains(name)) return false;
         }
 
-        return config.textureFilter.isEmpty() || hasTexture(head);
+        String tex = config != null ? config.textureFilter : "";
+        return tex == null || tex.isEmpty() || hasTexture(head, tex);
     }
 
-    private boolean hasTexture(ItemStack head) {
+    private boolean hasTexture(ItemStack head, String textureFilter) {
         ResolvableProfile profile = head.get(DataComponents.PROFILE);
         if (profile == null) return false;
 
         for (Property property : profile.partialProfile().properties().get("textures")) {
             try {
                 String json = new String(Base64.getDecoder().decode(property.value()), StandardCharsets.UTF_8);
-                if (json.contains(config.textureFilter)) return true;
+                if (json.contains(textureFilter)) return true;
             } catch (IllegalArgumentException ignored) {
                 // Bozuk Base64: eşleşme sayma.
             }
@@ -458,7 +484,6 @@ public class BeachBallTracker {
         return false;
     }
 
-    // Config varsayılanları (Config sınıfınıza kendi alanlarınızı ekleyebilirsiniz)
     private int targetBounces() { return 41; }
     private int waitMinTicks() { return 12; }
     private int waitMaxTicks() { return 24; }
