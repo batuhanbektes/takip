@@ -1,9 +1,11 @@
 package com.example.beachball;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -24,7 +26,6 @@ import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.item.component.ResolvableProfile;
 import net.minecraft.world.phys.Vec3;
 
 public class BeachBallTracker {
@@ -132,13 +133,13 @@ public class BeachBallTracker {
         trackedEntityPos = null;
         resetGlance();
         releaseMovementKeys(client);
-        sendStatus(client, player, "41. sektirme: takip bırakıldı, bekleniyor...");
+        sendStatus(client, "41. sektirme: takip bırakıldı, bekleniyor...");
     }
 
     private void runTracking(Minecraft client, LocalPlayer player, ArmorStand stand) {
         if (stand == null) {
             releaseMovementKeys(client);
-            sendStatus(client, player, buildDiagnosis(client, player));
+            sendStatus(client, buildDiagnosis(client, player));
             return;
         }
 
@@ -150,25 +151,26 @@ public class BeachBallTracker {
         steerCameraHumanized(player, currentPos);
 
         double predictTicks = velocity.y < -0.01
-                ? Mth.clamp((currentPos.y - player.getY()) / -velocity.y, 0.0, safeMaxPrediction())
-                : safeDefaultPrediction();
+                ? Mth.clamp((currentPos.y - player.getY()) / -velocity.y, 0.0, getDouble("maxPrediction", 12.0))
+                : getDouble("defaultPrediction", 4.0);
 
         double targetX = currentPos.x + velocity.x * predictTicks;
         double targetZ = currentPos.z + velocity.z * predictTicks;
 
         Vec3 motion = player.getDeltaMovement();
-        double dx = targetX - (player.getX() + motion.x * safeBrakeTicks());
-        double dz = targetZ - (player.getZ() + motion.z * safeBrakeTicks());
+        double brake = getDouble("brakeTicks", 2.0);
+        double dx = targetX - (player.getX() + motion.x * brake);
+        double dz = targetZ - (player.getZ() + motion.z * brake);
 
-        applyMovementKeys(client, player, dx, dz, safeDeadzone());
-        sendStatus(client, player, formatTrackingStatus(player, stand));
+        applyMovementKeys(client, player, dx, dz, getDouble("deadzone", 0.25));
+        sendStatus(client, formatTrackingStatus(player, stand));
     }
 
     private void runWaiting(Minecraft client, LocalPlayer player) {
         releaseMovementKeys(client);
         resetGlance();
         phaseTimer--;
-        sendStatus(client, player, "Bekleniyor: " + Math.max(0, phaseTimer) + " tick");
+        sendStatus(client, "Bekleniyor: " + Math.max(0, phaseTimer) + " tick");
         if (phaseTimer <= 0) {
             phase = Phase.RETURNING_TO_CENTER;
             activatedThisCycle = false;
@@ -193,7 +195,7 @@ public class BeachBallTracker {
         float yawToCenter = (float) Math.toDegrees(Math.atan2(-dx, dz));
         rotateGradually(player, yawToCenter, 44.0f, 7.0f);
         applyMovementKeys(client, player, dx, dz, tolerance * 0.6);
-        sendStatus(client, player, String.format("Merkeze dönüş: %.1f blok", Math.sqrt(distSq)));
+        sendStatus(client, String.format("Merkeze dönüş: %.1f blok", Math.sqrt(distSq)));
     }
 
     private void runItemActivation(Minecraft client, LocalPlayer player) {
@@ -203,9 +205,9 @@ public class BeachBallTracker {
             if (equipHotbarItem(player) && triggerRightClick(client, player)) {
                 activatedThisCycle = true;
                 actionCooldown = 10;
-                sendStatus(client, player, "Yeni eşya sağ tıkla aktif edildi.");
+                sendStatus(client, "Yeni eşya sağ tıkla aktif edildi.");
             } else {
-                sendStatus(client, player, "Aktif edilecek eşya bulunamadı.");
+                sendStatus(client, "Aktif edilecek eşya bulunamadı.");
                 clearCycleState();
                 return;
             }
@@ -221,7 +223,7 @@ public class BeachBallTracker {
             return Vec3.ZERO;
         }
         Vec3 delta = currentPos.subtract(trackedEntityPos);
-        double limit = safeTeleportLimit();
+        double limit = getDouble("teleportLimit", 4.0);
         return delta.lengthSqr() > limit * limit ? Vec3.ZERO : delta;
     }
 
@@ -288,29 +290,17 @@ public class BeachBallTracker {
 
     private boolean equipHotbarItem(LocalPlayer player) {
         Inventory inventory = player.getInventory();
+        String wantedId = getString("activationItemId", "");
         for (int slot = 0; slot < 9; slot++) {
             ItemStack stack = inventory.getItem(slot);
-            if (!stack.isEmpty() && !stack.is(Items.AIR) && matchesConfiguredItem(stack)) {
-                inventory.setSelectedSlot(slot);
-                return true;
+            if (!stack.isEmpty() && !stack.is(Items.AIR)) {
+                if (wantedId.isBlank() || BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().equals(wantedId)) {
+                    inventory.setSelectedSlot(slot);
+                    return true;
+                }
             }
         }
         return false;
-    }
-
-    private boolean matchesConfiguredItem(ItemStack stack) {
-        if (config == null) {
-            return true;
-        }
-        try {
-            Object raw = Config.class.getField("activationItemId").get(config);
-            if (raw instanceof String id && !id.isBlank()) {
-                return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().equals(id);
-            }
-        } catch (ReflectiveOperationException ignored) {
-            // Config alanında activationItemId yoksa herhangi bir geçerli hotbar eşyasını kabul et.
-        }
-        return true;
     }
 
     private boolean triggerRightClick(Minecraft client, LocalPlayer player) {
@@ -368,10 +358,15 @@ public class BeachBallTracker {
 
     private boolean isScreenOpen(Minecraft client) {
         try {
-            return client.gui != null && client.gui.screen() != null;
-        } catch (Throwable ignored) {
-            return client.screen != null;
+            Object gui = client.gui;
+            if (gui != null) {
+                Method m = gui.getClass().getMethod("screen");
+                return m.invoke(gui) != null;
+            }
+        } catch (ReflectiveOperationException ignored) {
+            // Fallback aşağıda
         }
+        return client.screen != null;
     }
 
     private void clearCycleState() {
@@ -396,27 +391,25 @@ public class BeachBallTracker {
                 dirs.isBlank() ? "hizalı" : dirs.trim());
     }
 
-    private void sendStatus(Minecraft client, LocalPlayer player, String text) {
-        boolean enabled = config == null || config.showStatus;
-        if (!enabled || statusTick++ % 10 != 0) {
+    private void sendStatus(Minecraft client, String text) {
+        if (!getBoolean("showStatus", true) || statusTick++ % 10 != 0) {
+            return;
+        }
+        if (client == null || client.gui == null) {
             return;
         }
         Component msg = Component.literal(text);
-        if (client != null && client.gui != null) {
-            try {
-                Method setOverlay = client.gui.getClass().getMethod("setOverlayMessage", Component.class, boolean.class);
-                setOverlay.invoke(client.gui, msg, false);
-                return;
-            } catch (ReflectiveOperationException ignored) {
-                // Alternatif yola düş
-            }
+        try {
+            Method m = client.gui.getClass().getMethod("setOverlayMessage", Component.class, boolean.class);
+            m.invoke(client.gui, msg, false);
+        } catch (ReflectiveOperationException ignored) {
+            // Overlay metodu yoksa sessizce geç
         }
-        player.displayClientMessage(msg, true);
     }
 
     private List<ArmorStand> nearbyStands(Minecraft client, LocalPlayer player) {
-        double r = config != null ? config.searchRadius : 8.0;
-        double h = config != null ? config.searchHeight : 6.0;
+        double r = getDouble("searchRadius", 8.0);
+        double h = getDouble("searchHeight", 6.0);
         return client.level.getEntitiesOfClass(
                 ArmorStand.class,
                 player.getBoundingBox().inflate(r, h, r),
@@ -464,39 +457,75 @@ public class BeachBallTracker {
 
     private boolean matchesFilter(ArmorStand stand) {
         ItemStack head = headItem(stand);
-        if (config == null) return !head.isEmpty();
-        if (config.requireHead && head.isEmpty()) return false;
+        if (getBoolean("requireHead", true) && head.isEmpty()) return false;
 
-        if (config.nameFilter != null && !config.nameFilter.isEmpty()) {
+        String nameFilter = getString("nameFilter", "");
+        if (!nameFilter.isEmpty()) {
             boolean customMatches = stand.getCustomName() != null
-                    && stand.getCustomName().getString().contains(config.nameFilter);
-            if (!customMatches && !head.getHoverName().getString().contains(config.nameFilter)) {
+                    && stand.getCustomName().getString().contains(nameFilter);
+            if (!customMatches && !head.getHoverName().getString().contains(nameFilter)) {
                 return false;
             }
         }
-        return config.textureFilter == null || config.textureFilter.isEmpty() || matchesTexture(head);
+
+        String textureFilter = getString("textureFilter", "");
+        return textureFilter.isEmpty() || matchesTexture(head, textureFilter);
     }
 
-    private boolean matchesTexture(ItemStack head) {
-        ResolvableProfile profile = head.get(DataComponents.PROFILE);
+    private boolean matchesTexture(ItemStack head, String textureFilter) {
+        Object profile = head.get(DataComponents.PROFILE);
         if (profile == null) return false;
 
-        for (Property prop : profile.partialProfile().properties().get("textures")) {
-            try {
-                String decoded = new String(Base64.getDecoder().decode(prop.value()), StandardCharsets.UTF_8);
-                if (decoded.contains(config.textureFilter)) {
-                    return true;
+        try {
+            Method partial = profile.getClass().getMethod("partialProfile");
+            Object gameProfile = partial.invoke(profile);
+            Method propsMethod = gameProfile.getClass().getMethod("properties");
+            Object propertyMap = propsMethod.invoke(gameProfile);
+            Method getMethod = propertyMap.getClass().getMethod("get", Object.class);
+            Object rawProps = getMethod.invoke(propertyMap, "textures");
+
+            if (rawProps instanceof Collection<?> props) {
+                for (Object item : props) {
+                    if (item instanceof Property prop) {
+                        try {
+                            String decoded = new String(Base64.getDecoder().decode(prop.value()), StandardCharsets.UTF_8);
+                            if (decoded.contains(textureFilter)) {
+                                return true;
+                            }
+                        } catch (IllegalArgumentException ignored) {
+                            // Bozuk Base64 atlanır
+                        }
+                    }
                 }
-            } catch (IllegalArgumentException ignored) {
-                // Bozuk Base64 verisi atlanır.
             }
+        } catch (ReflectiveOperationException ignored) {
+            return false;
         }
         return false;
     }
 
-    private double safeTeleportLimit() { return config != null ? config.teleportLimit : 4.0; }
-    private double safeDefaultPrediction() { return config != null ? config.defaultPrediction : 4.0; }
-    private double safeMaxPrediction() { return config != null ? config.maxPrediction : 12.0; }
-    private double safeBrakeTicks() { return config != null ? config.brakeTicks : 2.0; }
-    private double safeDeadzone() { return config != null ? config.deadzone : 0.25; }
+    private double getDouble(String fieldName, double fallback) {
+        Object val = readField(fieldName);
+        return val instanceof Number n ? n.doubleValue() : fallback;
+    }
+
+    private boolean getBoolean(String fieldName, boolean fallback) {
+        Object val = readField(fieldName);
+        return val instanceof Boolean b ? b : fallback;
+    }
+
+    private String getString(String fieldName, String fallback) {
+        Object val = readField(fieldName);
+        return val instanceof String s ? s : fallback;
+    }
+
+    private Object readField(String fieldName) {
+        if (config == null) return null;
+        try {
+            Field f = config.getClass().getField(fieldName);
+            return f.get(config);
+        } catch (ReflectiveOperationException ignored) {
+            return null;
+        }
+    }
 }
