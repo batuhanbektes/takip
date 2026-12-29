@@ -1,5 +1,6 @@
 package com.example.beachball;
 
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -131,13 +132,13 @@ public class BeachBallTracker {
         trackedEntityPos = null;
         resetGlance();
         releaseMovementKeys(client);
-        sendStatus(player, "41. sektirme: takip bırakıldı, bekleniyor...");
+        sendStatus(client, player, "41. sektirme: takip bırakıldı, bekleniyor...");
     }
 
     private void runTracking(Minecraft client, LocalPlayer player, ArmorStand stand) {
         if (stand == null) {
             releaseMovementKeys(client);
-            sendStatus(player, buildDiagnosis(client, player));
+            sendStatus(client, player, buildDiagnosis(client, player));
             return;
         }
 
@@ -160,14 +161,14 @@ public class BeachBallTracker {
         double dz = targetZ - (player.getZ() + motion.z * safeBrakeTicks());
 
         applyMovementKeys(client, player, dx, dz, safeDeadzone());
-        sendStatus(player, formatTrackingStatus(stand));
+        sendStatus(client, player, formatTrackingStatus(player, stand));
     }
 
     private void runWaiting(Minecraft client, LocalPlayer player) {
         releaseMovementKeys(client);
         resetGlance();
         phaseTimer--;
-        sendStatus(player, "Bekleniyor: " + Math.max(0, phaseTimer) + " tick");
+        sendStatus(client, player, "Bekleniyor: " + Math.max(0, phaseTimer) + " tick");
         if (phaseTimer <= 0) {
             phase = Phase.RETURNING_TO_CENTER;
             activatedThisCycle = false;
@@ -192,7 +193,7 @@ public class BeachBallTracker {
         float yawToCenter = (float) Math.toDegrees(Math.atan2(-dx, dz));
         rotateGradually(player, yawToCenter, 44.0f, 7.0f);
         applyMovementKeys(client, player, dx, dz, tolerance * 0.6);
-        sendStatus(player, String.format("Merkeze dönüş: %.1f blok", Math.sqrt(distSq)));
+        sendStatus(client, player, String.format("Merkeze dönüş: %.1f blok", Math.sqrt(distSq)));
     }
 
     private void runItemActivation(Minecraft client, LocalPlayer player) {
@@ -202,9 +203,9 @@ public class BeachBallTracker {
             if (equipHotbarItem(player) && triggerRightClick(client, player)) {
                 activatedThisCycle = true;
                 actionCooldown = 10;
-                sendStatus(player, "Yeni eşya sağ tıkla aktif edildi.");
+                sendStatus(client, player, "Yeni eşya sağ tıkla aktif edildi.");
             } else {
-                sendStatus(player, "Aktif edilecek eşya bulunamadı.");
+                sendStatus(client, player, "Aktif edilecek eşya bulunamadı.");
                 clearCycleState();
                 return;
             }
@@ -384,22 +385,33 @@ public class BeachBallTracker {
         resetGlance();
     }
 
-    private String formatTrackingStatus(ArmorStand stand) {
+    private String formatTrackingStatus(LocalPlayer player, ArmorStand stand) {
         String dirs = (heldKeys[0] ? "ileri " : "")
                 + (heldKeys[1] ? "geri " : "")
                 + (heldKeys[2] ? "sol " : "")
                 + (heldKeys[3] ? "sağ" : "");
         return String.format("Sekme %d/41 | %.1f blok | %s",
                 bounceCount,
-                Math.sqrt(stand.distanceToSqr(stand)),
+                Math.sqrt(stand.distanceToSqr(player)),
                 dirs.isBlank() ? "hizalı" : dirs.trim());
     }
 
-    private void sendStatus(LocalPlayer player, String text) {
+    private void sendStatus(Minecraft client, LocalPlayer player, String text) {
         boolean enabled = config == null || config.showStatus;
-        if (enabled && statusTick++ % 10 == 0) {
-            player.sendOverlayMessage(Component.literal(text));
+        if (!enabled || statusTick++ % 10 != 0) {
+            return;
         }
+        Component msg = Component.literal(text);
+        if (client != null && client.gui != null) {
+            try {
+                Method setOverlay = client.gui.getClass().getMethod("setOverlayMessage", Component.class, boolean.class);
+                setOverlay.invoke(client.gui, msg, false);
+                return;
+            } catch (ReflectiveOperationException ignored) {
+                // Alternatif yola düş
+            }
+        }
+        player.displayClientMessage(msg, true);
     }
 
     private List<ArmorStand> nearbyStands(Minecraft client, LocalPlayer player) {
