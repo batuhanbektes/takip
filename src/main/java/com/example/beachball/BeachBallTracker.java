@@ -58,13 +58,16 @@ public class BeachBallTracker {
     private double trackedVerticalDelta;
 
     private int bounceCount = 0;
+    private int targetBounceCount = randomTargetBounceCount();
+    private int bounceDebounceTicks = 0;
     private int phaseTimer = 0;
     private int actionCooldown = 0;
     private int statusTick = 0;
     private boolean activatedThisCycle = false;
 
     private int glanceTicks = 0;
-    private int glanceCooldown = 50;
+    // Kameranın sık sık küçük bakış hareketleri yapmasını önleyen uzun aralık.
+    private int glanceCooldown = ThreadLocalRandom.current().nextInt(260, 421);
     private float glanceYaw = 0.0f;
     private float glancePitch = 0.0f;
 
@@ -112,7 +115,7 @@ public class BeachBallTracker {
         ArmorStand stand = locateTarget(client, player);
         if (phase == Phase.TRACKING && stand != null) {
             recordBounce(stand);
-            if (bounceCount >= 41) {
+            if (bounceCount >= targetBounceCount) {
                 enterWaitPhase(client, player);
                 return;
             }
@@ -133,7 +136,7 @@ public class BeachBallTracker {
         trackedEntityPos = null;
         resetGlance();
         releaseMovementKeys(client);
-        sendStatus(client, "41. sektirme: takip bırakıldı, bekleniyor...");
+        sendStatus(client, targetBounceCount + ". sektirme: takip bırakıldı, bekleniyor...");
     }
 
     private void runTracking(Minecraft client, LocalPlayer player, ArmorStand stand) {
@@ -230,11 +233,17 @@ public class BeachBallTracker {
     private void recordBounce(ArmorStand stand) {
         if (stand.getId() != trackedEntityId || trackedEntityPos == null) {
             trackedVerticalDelta = 0.0;
+            bounceDebounceTicks = 0;
             return;
         }
+        if (bounceDebounceTicks > 0) {
+            bounceDebounceTicks--;
+        }
         double vy = stand.getY() - trackedEntityPos.y;
-        if (trackedVerticalDelta < -0.03 && vy > 0.03) {
+        // Küçük sunucu/tick farklarında da tepe noktasındaki yön değişimini yakala.
+        if (bounceDebounceTicks == 0 && trackedVerticalDelta < -0.005 && vy > 0.005) {
             bounceCount++;
+            bounceDebounceTicks = 4;
         }
         trackedVerticalDelta = vy;
     }
@@ -252,32 +261,48 @@ public class BeachBallTracker {
 
         float desiredYaw = Mth.wrapDegrees(yawToTarget + glanceYaw);
         float desiredPitch = Mth.clamp(pitchToGround + glancePitch, 35.0f, 75.0f);
-        rotateGradually(player, desiredYaw, desiredPitch, 9.0f);
+        rotateTrackingCamera(player, desiredYaw, desiredPitch);
     }
 
     private void updateGlance() {
         if (glanceTicks > 0) {
             glanceTicks--;
+            if (glanceTicks == 0) {
+                glanceYaw = 0.0f;
+                glancePitch = 0.0f;
+            }
             return;
         }
-        resetGlance();
         if (glanceCooldown > 0) {
             glanceCooldown--;
             return;
         }
+        // Ara sıra kısa bir bakış: sürekli sağa-sola dönme yok.
         ThreadLocalRandom rng = ThreadLocalRandom.current();
-        if (rng.nextDouble() < 0.06) {
-            glanceTicks = rng.nextInt(4, 12);
-            glanceYaw = (float) rng.nextDouble(-25.0, 25.0);
-            glancePitch = (float) rng.nextDouble(-10.0, 8.0);
-            glanceCooldown = rng.nextInt(45, 115);
-        }
+        glanceTicks = rng.nextInt(7, 14);
+        glanceYaw = (float) rng.nextDouble(-13.0, 13.0);
+        glancePitch = (float) rng.nextDouble(-5.0, 5.0);
+        glanceCooldown = rng.nextInt(260, 501);
     }
 
     private void resetGlance() {
         glanceTicks = 0;
         glanceYaw = 0.0f;
         glancePitch = 0.0f;
+    }
+
+    private void rotateTrackingCamera(LocalPlayer player, float targetYaw, float targetPitch) {
+        float yawDifference = Mth.wrapDegrees(targetYaw - player.getYRot());
+        float pitchDifference = targetPitch - player.getXRot();
+        // 2.5 derecenin altındaki farkları yok sayarak piksel piksel kamera düzeltmesini kes.
+        if (Math.abs(yawDifference) > 2.5f) {
+            player.setYRot(Mth.wrapDegrees(player.getYRot()
+                    + Mth.clamp(yawDifference, -2.4f, 2.4f)));
+        }
+        if (Math.abs(pitchDifference) > 2.0f) {
+            player.setXRot(Mth.clamp(player.getXRot()
+                    + Mth.clamp(pitchDifference, -1.8f, 1.8f), 35.0f, 75.0f));
+        }
     }
 
     private void rotateGradually(LocalPlayer player, float targetYaw, float targetPitch, float maxStep) {
@@ -374,15 +399,22 @@ public class BeachBallTracker {
         }
     }
 
+    private static int randomTargetBounceCount() {
+        return ThreadLocalRandom.current().nextInt(41, 44);
+    }
+
     private void clearCycleState() {
         phase = Phase.TRACKING;
         bounceCount = 0;
+        targetBounceCount = randomTargetBounceCount();
+        bounceDebounceTicks = 0;
         phaseTimer = 0;
         activatedThisCycle = false;
         trackedEntityId = -1;
         trackedEntityPos = null;
         trackedVerticalDelta = 0.0;
         resetGlance();
+        glanceCooldown = ThreadLocalRandom.current().nextInt(260, 421);
     }
 
     private String formatTrackingStatus(LocalPlayer player, ArmorStand stand) {
@@ -390,8 +422,9 @@ public class BeachBallTracker {
                 + (heldKeys[1] ? "geri " : "")
                 + (heldKeys[2] ? "sol " : "")
                 + (heldKeys[3] ? "sağ" : "");
-        return String.format("Sekme %d/41 | %.1f blok | %s",
+        return String.format("Sekme %d/%d | %.1f blok | %s",
                 bounceCount,
+                targetBounceCount,
                 Math.sqrt(stand.distanceToSqr(player)),
                 dirs.isBlank() ? "hizalı" : dirs.trim());
     }
@@ -445,6 +478,11 @@ public class BeachBallTracker {
             activeTicks.put(stand.getId(), Math.max(remaining, 0));
             if (remaining > 0) {
                 candidates.add(stand);
+            }
+        }
+        for (ArmorStand candidate : candidates) {
+            if (candidate.getId() == trackedEntityId) {
+                return candidate;
             }
         }
         return candidates.stream()
