@@ -21,6 +21,14 @@ public class Config {
     public double maxPrediction = 10;
     public double brakeTicks = 2;
     public double teleportLimit = 3;
+    public int bounceMin = 41;
+    public int bounceMax = 43;
+    public double cameraIntervalMinSeconds = 5;
+    public double cameraIntervalMaxSeconds = 10;
+    public double cameraAngle = 9;
+    public double cameraMoveSeconds = 0.6;
+    public double postCycleWaitSeconds = 3;
+    public boolean useItemAfterCycle = false;
     public boolean requireHead = true;
     public boolean showStatus = true;
     public String nameFilter = "";
@@ -33,6 +41,13 @@ public class Config {
                 if (config != null) {
                     if (config.nameFilter == null) config.nameFilter = "";
                     if (config.textureFilter == null) config.textureFilter = "";
+                    config.bounceMin = Math.max(1, Math.min(200, config.bounceMin));
+                    config.bounceMax = Math.max(config.bounceMin, Math.min(200, config.bounceMax));
+                    config.cameraIntervalMinSeconds = Math.max(1, Math.min(120, config.cameraIntervalMinSeconds));
+                    config.cameraIntervalMaxSeconds = Math.max(config.cameraIntervalMinSeconds, Math.min(180, config.cameraIntervalMaxSeconds));
+                    config.cameraAngle = Math.max(1, Math.min(45, config.cameraAngle));
+                    config.cameraMoveSeconds = Math.max(0.1, Math.min(3, config.cameraMoveSeconds));
+                    config.postCycleWaitSeconds = Math.max(0, Math.min(60, config.postCycleWaitSeconds));
                     return config;
                 }
             }

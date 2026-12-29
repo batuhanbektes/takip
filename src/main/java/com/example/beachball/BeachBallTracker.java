@@ -58,7 +58,7 @@ public class BeachBallTracker {
     private double trackedVerticalDelta;
 
     private int bounceCount = 0;
-    private int targetBounceCount = randomTargetBounceCount();
+    private int targetBounceCount = 41;
     private int bounceDebounceTicks = 0;
     private int phaseTimer = 0;
     private int actionCooldown = 0;
@@ -70,9 +70,14 @@ public class BeachBallTracker {
     private int glanceCooldown = ThreadLocalRandom.current().nextInt(260, 421);
     private float glanceYaw = 0.0f;
     private float glancePitch = 0.0f;
+    private float glanceBaseYaw = 0.0f;
+    private float glanceBasePitch = 55.0f;
+    private boolean glanceReturning = false;
 
     public BeachBallTracker(Config config) {
         this.config = config;
+        this.glanceCooldown = randomCameraCooldown();
+        this.targetBounceCount = randomTargetBounceCount();
     }
 
     public Phase getPhase() {
@@ -131,12 +136,12 @@ public class BeachBallTracker {
 
     private void enterWaitPhase(Minecraft client, LocalPlayer player) {
         phase = Phase.WAITING_AT_41;
-        phaseTimer = ThreadLocalRandom.current().nextInt(12, 25);
+        phaseTimer = (int) Math.round(config.postCycleWaitSeconds * 20.0);
         trackedEntityId = -1;
         trackedEntityPos = null;
         resetGlance();
         releaseMovementKeys(client);
-        sendStatus(client, targetBounceCount + ". sektirme: takip bırakıldı, bekleniyor...");
+        sendStatus(client, String.format("Sekme %d/%d tamamlandı | %.1f sn bekleniyor", bounceCount, targetBounceCount, phaseTimer / 20.0));
     }
 
     private void runTracking(Minecraft client, LocalPlayer player, ArmorStand stand) {
@@ -151,7 +156,7 @@ public class BeachBallTracker {
         trackedEntityId = stand.getId();
         trackedEntityPos = currentPos;
 
-        steerCameraHumanized(player, currentPos);
+        updateOccasionalCameraMove(player);
 
         double predictTicks = velocity.y < -0.01
                 ? Mth.clamp((currentPos.y - player.getY()) / -velocity.y, 0.0, getDouble("maxPrediction", 12.0))
@@ -173,10 +178,15 @@ public class BeachBallTracker {
         releaseMovementKeys(client);
         resetGlance();
         phaseTimer--;
-        sendStatus(client, "Bekleniyor: " + Math.max(0, phaseTimer) + " tick");
+        sendStatus(client, String.format("Sekme %d/%d | Bekleniyor: %.1f sn", bounceCount, targetBounceCount, Math.max(0, phaseTimer) / 20.0));
         if (phaseTimer <= 0) {
-            phase = Phase.RETURNING_TO_CENTER;
-            activatedThisCycle = false;
+            if (config.useItemAfterCycle) {
+                phase = Phase.RETURNING_TO_CENTER;
+                activatedThisCycle = false;
+            } else {
+                clearCycleState();
+                sendStatus(client, "Bekleme tamamlandı; yeni eşya kullanılmadan devam ediliyor.");
+            }
         }
     }
 
@@ -248,60 +258,58 @@ public class BeachBallTracker {
         trackedVerticalDelta = vy;
     }
 
-    private void steerCameraHumanized(LocalPlayer player, Vec3 targetPos) {
-        double dx = targetPos.x - player.getX();
-        double dz = targetPos.z - player.getZ();
-        float yawToTarget = (float) Math.toDegrees(Math.atan2(-dx, dz));
-
-        double dy = (targetPos.y + 0.5) - player.getEyeY();
-        double dist = Math.max(0.25, Math.sqrt(dx * dx + dz * dz));
-        float pitchToGround = Mth.clamp((float) -Math.toDegrees(Math.atan2(dy, dist)), 42.0f, 72.0f);
-
-        updateGlance();
-
-        float desiredYaw = Mth.wrapDegrees(yawToTarget + glanceYaw);
-        float desiredPitch = Mth.clamp(pitchToGround + glancePitch, 35.0f, 75.0f);
-        rotateTrackingCamera(player, desiredYaw, desiredPitch);
-    }
-
-    private void updateGlance() {
+    /** F5 görünümünde sürekli hedefe kilitlenmek yerine yalnızca aralıklı, belirgin bakış hareketi. */
+    private void updateOccasionalCameraMove(LocalPlayer player) {
         if (glanceTicks > 0) {
             glanceTicks--;
-            if (glanceTicks == 0) {
-                glanceYaw = 0.0f;
-                glancePitch = 0.0f;
+            float targetYaw = glanceReturning ? glanceBaseYaw : Mth.wrapDegrees(glanceBaseYaw + glanceYaw);
+            float targetPitch = glanceReturning ? glanceBasePitch : Mth.clamp(glanceBasePitch + glancePitch, 35.0f, 75.0f);
+            rotateTrackingCamera(player, targetYaw, targetPitch);
+            if (glanceTicks == 0 && !glanceReturning) {
+                glanceReturning = true;
+                glanceTicks = Math.max(4, (int) Math.round(config.cameraMoveSeconds * 10));
+            } else if (glanceTicks == 0) {
+                glanceReturning = false;
+                glanceYaw = glancePitch = 0.0f;
+                glanceCooldown = randomCameraCooldown();
             }
             return;
         }
+
         if (glanceCooldown > 0) {
             glanceCooldown--;
             return;
         }
-        // Ara sıra kısa bir bakış: sürekli sağa-sola dönme yok.
+
         ThreadLocalRandom rng = ThreadLocalRandom.current();
-        glanceTicks = rng.nextInt(7, 14);
-        glanceYaw = (float) rng.nextDouble(-13.0, 13.0);
-        glancePitch = (float) rng.nextDouble(-5.0, 5.0);
-        glanceCooldown = rng.nextInt(260, 501);
+        glanceBaseYaw = player.getYRot();
+        glanceBasePitch = player.getXRot();
+        glanceYaw = (float) rng.nextDouble(-config.cameraAngle, config.cameraAngle);
+        glancePitch = (float) rng.nextDouble(-Math.min(4.0, config.cameraAngle / 2.0), Math.min(4.0, config.cameraAngle / 2.0));
+        glanceTicks = Math.max(4, (int) Math.round(config.cameraMoveSeconds * 10));
+    }
+
+    private int randomCameraCooldown() {
+        int min = Math.max(1, (int) Math.round(config.cameraIntervalMinSeconds * 20));
+        int max = Math.max(min, (int) Math.round(config.cameraIntervalMaxSeconds * 20));
+        return ThreadLocalRandom.current().nextInt(min, max + 1);
     }
 
     private void resetGlance() {
         glanceTicks = 0;
         glanceYaw = 0.0f;
         glancePitch = 0.0f;
+        glanceReturning = false;
     }
 
     private void rotateTrackingCamera(LocalPlayer player, float targetYaw, float targetPitch) {
         float yawDifference = Mth.wrapDegrees(targetYaw - player.getYRot());
         float pitchDifference = targetPitch - player.getXRot();
-        // 2.5 derecenin altındaki farkları yok sayarak piksel piksel kamera düzeltmesini kes.
-        if (Math.abs(yawDifference) > 2.5f) {
-            player.setYRot(Mth.wrapDegrees(player.getYRot()
-                    + Mth.clamp(yawDifference, -2.4f, 2.4f)));
+        if (Math.abs(yawDifference) > 0.15f) {
+            player.setYRot(Mth.wrapDegrees(player.getYRot() + Mth.clamp(yawDifference, -1.8f, 1.8f)));
         }
-        if (Math.abs(pitchDifference) > 2.0f) {
-            player.setXRot(Mth.clamp(player.getXRot()
-                    + Mth.clamp(pitchDifference, -1.8f, 1.8f), 35.0f, 75.0f));
+        if (Math.abs(pitchDifference) > 0.15f) {
+            player.setXRot(Mth.clamp(player.getXRot() + Mth.clamp(pitchDifference, -1.2f, 1.2f), 35.0f, 75.0f));
         }
     }
 
@@ -399,8 +407,10 @@ public class BeachBallTracker {
         }
     }
 
-    private static int randomTargetBounceCount() {
-        return ThreadLocalRandom.current().nextInt(41, 44);
+    private int randomTargetBounceCount() {
+        int min = Math.max(1, Math.min(200, config.bounceMin));
+        int max = Math.max(min, Math.min(200, config.bounceMax));
+        return ThreadLocalRandom.current().nextInt(min, max + 1);
     }
 
     private void clearCycleState() {
@@ -414,7 +424,7 @@ public class BeachBallTracker {
         trackedEntityPos = null;
         trackedVerticalDelta = 0.0;
         resetGlance();
-        glanceCooldown = ThreadLocalRandom.current().nextInt(260, 421);
+        glanceCooldown = randomCameraCooldown();
     }
 
     private String formatTrackingStatus(LocalPlayer player, ArmorStand stand) {

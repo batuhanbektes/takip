@@ -24,16 +24,17 @@ public class BeachBallModClient implements ClientModInitializer {
         KeyMapping.Category category = KeyMapping.Category.register(
                 Identifier.fromNamespaceAndPath(MOD_ID, "main"));
 
-        toggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.beachballtracker.toggle",
-                InputConstants.Type.KEYSYM,
-                GLFW.GLFW_KEY_R,
-                category));
-
+        // K tek menüdür: takip ve tüm davranış ayarları aynı ekrandan yönetilir.
         menuKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.beachballtracker.menu",
                 InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_K,
+                category));
+
+        toggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.beachballtracker.toggle",
+                InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_R,
                 category));
 
         ClientTickEvents.END_CLIENT_TICK.register(this::onEndTick);
