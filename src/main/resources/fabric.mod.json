@@ -7,7 +7,7 @@
   "environment": "client",
   "entrypoints": {
     "client": [
-      "com.example.beachball.BeachballTrackerClient"
+      "com.example.beachball.BeachBallModClient"
     ]
   },
   "depends": {
