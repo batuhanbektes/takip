@@ -69,6 +69,8 @@ public class BeachBallTracker {
     // Kameranın sık sık küçük bakış hareketleri yapmasını önleyen uzun aralık.
     private int glanceCooldown = ThreadLocalRandom.current().nextInt(260, 421);
     private float glanceYaw = 0.0f;
+    private float glanceYawRemaining = 0.0f;
+    private float glanceYawStep = 1.8f;
     private float glancePitch = 0.0f;
     private float glanceBaseYaw = 0.0f;
     private float glanceBasePitch = 55.0f;
@@ -114,7 +116,7 @@ public class BeachBallTracker {
         }
 
         if (anchor == null) {
-            anchor = new Anchor(player.getX(), player.getY(), player.getZ(), player.getYRot());
+            anchor = configuredAnchor(player);
         }
 
         ArmorStand stand = locateTarget(client, player);
@@ -132,6 +134,27 @@ public class BeachBallTracker {
             case RETURNING_TO_CENTER -> runReturnToAnchor(client, player);
             case ACTIVATING_ITEM -> runItemActivation(client, player);
         }
+    }
+
+    private Anchor configuredAnchor(LocalPlayer player) {
+        String coordinates = config.anchorCoordinates == null ? "" : config.anchorCoordinates.trim();
+        if (!coordinates.isEmpty()) {
+            try {
+                String[] parts = coordinates.split("[,;\\s]+");
+                if (parts.length == 3) {
+                    double x = Double.parseDouble(parts[0]);
+                    double y = Double.parseDouble(parts[1]);
+                    double z = Double.parseDouble(parts[2]);
+                    if (Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z)) {
+                        return new Anchor(x, y, z, player.getYRot());
+                    }
+                }
+            } catch (NumberFormatException ignored) {
+                // Geçersiz girişte güvenli biçimde mevcut oyuncu konumuna dön.
+            }
+            sendStatus(Minecraft.getInstance(), "Başlangıç koordinatı geçersiz; mevcut konum kullanılacak. X,Y,Z girin.");
+        }
+        return new Anchor(player.getX(), player.getY(), player.getZ(), player.getYRot());
     }
 
     private void enterWaitPhase(Minecraft client, LocalPlayer player) {
@@ -262,9 +285,18 @@ public class BeachBallTracker {
     private void updateOccasionalCameraMove(LocalPlayer player) {
         if (glanceTicks > 0) {
             glanceTicks--;
-            float targetYaw = glanceReturning ? glanceBaseYaw : Mth.wrapDegrees(glanceBaseYaw + glanceYaw);
             float targetPitch = glanceReturning ? glanceBasePitch : Mth.clamp(glanceBasePitch + glancePitch, 35.0f, 75.0f);
-            rotateTrackingCamera(player, targetYaw, targetPitch);
+            if (glanceReturning) {
+                rotateTrackingCamera(player, Mth.wrapDegrees(glanceBaseYaw), targetPitch);
+            } else {
+                float yawStep = Mth.clamp(glanceYawRemaining, -glanceYawStep, glanceYawStep);
+                player.setYRot(Mth.wrapDegrees(player.getYRot() + yawStep));
+                glanceYawRemaining -= yawStep;
+                float pitchDifference = targetPitch - player.getXRot();
+                if (Math.abs(pitchDifference) > 0.15f) {
+                    player.setXRot(Mth.clamp(player.getXRot() + Mth.clamp(pitchDifference, -1.2f, 1.2f), 35.0f, 75.0f));
+                }
+            }
             if (glanceTicks == 0 && !glanceReturning) {
                 glanceReturning = true;
                 glanceTicks = Math.max(4, (int) Math.round(config.cameraMoveSeconds * 10));
@@ -284,7 +316,10 @@ public class BeachBallTracker {
         ThreadLocalRandom rng = ThreadLocalRandom.current();
         glanceBaseYaw = player.getYRot();
         glanceBasePitch = player.getXRot();
-        glanceYaw = (float) rng.nextDouble(-config.cameraAngle, config.cameraAngle);
+        double glanceMagnitude = rng.nextDouble(1.0, Math.max(1.01, config.cameraAngle));
+        glanceYaw = (float) (rng.nextBoolean() ? glanceMagnitude : -glanceMagnitude);
+        glanceYawRemaining = glanceYaw;
+        glanceYawStep = Math.max(1.8f, Math.abs(glanceYaw) / Math.max(4, (int) Math.round(config.cameraMoveSeconds * 10)));
         glancePitch = (float) rng.nextDouble(-Math.min(4.0, config.cameraAngle / 2.0), Math.min(4.0, config.cameraAngle / 2.0));
         glanceTicks = Math.max(4, (int) Math.round(config.cameraMoveSeconds * 10));
     }
@@ -298,6 +333,8 @@ public class BeachBallTracker {
     private void resetGlance() {
         glanceTicks = 0;
         glanceYaw = 0.0f;
+        glanceYawRemaining = 0.0f;
+        glanceYawStep = 1.8f;
         glancePitch = 0.0f;
         glanceReturning = false;
     }

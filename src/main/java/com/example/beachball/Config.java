@@ -26,6 +26,8 @@ public class Config {
     public double cameraIntervalMinSeconds = 5;
     public double cameraIntervalMaxSeconds = 10;
     public double cameraAngle = 9;
+    /** Boş bırakılırsa ilk etkinleştirme konumu kullanılır; biçim: X,Y,Z. */
+    public String anchorCoordinates = "";
     public double cameraMoveSeconds = 0.6;
     public double postCycleWaitSeconds = 3;
     public boolean useItemAfterCycle = false;
@@ -45,7 +47,8 @@ public class Config {
                     config.bounceMax = Math.max(config.bounceMin, Math.min(200, config.bounceMax));
                     config.cameraIntervalMinSeconds = Math.max(1, Math.min(120, config.cameraIntervalMinSeconds));
                     config.cameraIntervalMaxSeconds = Math.max(config.cameraIntervalMinSeconds, Math.min(180, config.cameraIntervalMaxSeconds));
-                    config.cameraAngle = Math.max(1, Math.min(45, config.cameraAngle));
+                    config.cameraAngle = Math.max(1, Math.min(360, config.cameraAngle));
+                    if (config.anchorCoordinates == null) config.anchorCoordinates = "";
                     config.cameraMoveSeconds = Math.max(0.1, Math.min(3, config.cameraMoveSeconds));
                     config.postCycleWaitSeconds = Math.max(0, Math.min(60, config.postCycleWaitSeconds));
                     return config;

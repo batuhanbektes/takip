@@ -38,10 +38,11 @@ public class ConfigScreen extends Screen {
         number(12, "Maks. sektirme", "Her döngüde hedeflenecek maksimum sektirme.", () -> config.bounceMax, v -> config.bounceMax = (int) Math.round(v), 1, config.bounceMin, 200);
         number(13, "Kamera min sn", "İki kısa kamera hareketi arasındaki minimum süre.", () -> config.cameraIntervalMinSeconds, v -> config.cameraIntervalMinSeconds = v, 1, 1, 120);
         number(14, "Kamera maks sn", "İki kısa kamera hareketi arasındaki maksimum süre.", () -> config.cameraIntervalMaxSeconds, v -> config.cameraIntervalMaxSeconds = v, 1, config.cameraIntervalMinSeconds, 180);
-        number(15, "Kamera açısı", "Ara sıra yapılacak bakışın açısı (derece).", () -> config.cameraAngle, v -> config.cameraAngle = v, 1, 1, 45);
+        number(15, "Kamera açısı", "Ara sıra yapılacak bakışın açısı (derece, en fazla 360).", () -> config.cameraAngle, v -> config.cameraAngle = v, 1, 1, 360);
         number(16, "Kamera süresi", "Bakış hareketinin süresi (saniye).", () -> config.cameraMoveSeconds, v -> config.cameraMoveSeconds = v, 0.1, 0.1, 3);
         number(17, "Bitiş bekleme", "Sektirme bitince yeni eşya kullanmadan beklenecek süre (saniye).", () -> config.postCycleWaitSeconds, v -> config.postCycleWaitSeconds = v, 1, 0, 60);
         toggle(18, "Bitişte eşya kullan", "Kapalı: bekleme sonrası doğrudan yeni sektirme döngüsüne geçer.", config.useItemAfterCycle, v -> config.useItemAfterCycle = v);
+        text(19, "Başlangıç koordinatı X,Y,Z", "Döngü sonunda dönülecek koordinat. Örnek: 100,64,-25. Boş bırakılırsa ilk konum kullanılır.", config.anchorCoordinates, v -> config.anchorCoordinates = v);
 
         addRenderableWidget(Button.builder(Component.literal("Varsayılanlar"), b -> {
             Config d = new Config();
@@ -61,6 +62,7 @@ public class ConfigScreen extends Screen {
             config.cameraIntervalMinSeconds = d.cameraIntervalMinSeconds;
             config.cameraIntervalMaxSeconds = d.cameraIntervalMaxSeconds;
             config.cameraAngle = d.cameraAngle;
+            config.anchorCoordinates = d.anchorCoordinates;
             config.cameraMoveSeconds = d.cameraMoveSeconds;
             config.postCycleWaitSeconds = d.postCycleWaitSeconds;
             config.useItemAfterCycle = d.useItemAfterCycle;
