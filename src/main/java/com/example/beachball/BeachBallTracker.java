@@ -366,7 +366,12 @@ public class BeachBallTracker {
         } catch (ReflectiveOperationException ignored) {
             // Fallback aşağıda
         }
-        return client.screen != null;
+        try {
+            Field screenField = client.getClass().getField("screen");
+            return screenField.get(client) != null;
+        } catch (ReflectiveOperationException ignored) {
+            return false;
+        }
     }
 
     private void clearCycleState() {
